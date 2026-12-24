@@ -364,7 +364,8 @@ export default function App() {
         setFocusTarget({ lat: parseFloat(reportLat), lon: parseFloat(reportLon), ts: Date.now() });
         fetchData();
       } else {
-        setReportStatus('Failed to submit.');
+        const errData = await res.json().catch(() => ({}));
+        setReportStatus(errData.detail || `Failed (HTTP ${res.status}).`);
       }
     } catch {
       setReportStatus('Backend offline.');
