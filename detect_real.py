@@ -106,7 +106,12 @@ def main():
     parser = argparse.ArgumentParser(description="Urban Pulse Edge AI - Pothole Detector")
     parser.add_argument("--video", default="road_sample.mp4", help="Video file path or '0' for webcam")
     parser.add_argument("--vehicle-id", default="BUS-101", help="Vehicle ID shown on map")
+    parser.add_argument("--api-url", default=API_BASE, help="Backend API base URL (e.g. your Render URL)")
     args = parser.parse_args()
+
+    api_base = args.api_url.rstrip("/")
+    scan_url = f"{api_base}/api/edge/scan"
+    telemetry_url = f"{api_base}/api/edge/telemetry"
 
     pothole_model = load_pothole_model()
     route_points = fetch_road_snapped_route()
@@ -153,7 +158,7 @@ def main():
         now = time.time()
         if now - last_telemetry_time >= 0.5:
             last_telemetry_time = now
-            post_async(TELEMETRY_URL, {
+            post_async(telemetry_url, {
                 "vehicle_id": args.vehicle_id,
                 "vehicle_type": "BUS",
                 "latitude": curr_lat,
@@ -182,7 +187,7 @@ def main():
 
                     last_sent_time = now
                     post_async(
-                        SCAN_URL,
+                        scan_url,
                         {
                             "bus_id": args.vehicle_id,
                             "issue_type": "Pothole",
