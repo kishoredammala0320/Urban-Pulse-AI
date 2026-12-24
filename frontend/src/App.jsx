@@ -3,7 +3,7 @@ import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap, useMapEvents 
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
-const API_BASE = 'http://127.0.0.1:8000';
+const API_BASE = import.meta.env.VITE_API_BASE || 'http://127.0.0.1:8000';
 
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -172,11 +172,13 @@ export default function App() {
   const [routeLoading, setRouteLoading] = useState(false);
 
   // --- CHAT STATES ---
+  const INITIAL_CHAT_MESSAGE = {
+    sender: 'ai',
+    text: 'Hello! I am Urban Pulse AI. Ask me about active hazards, routes, or dispatch priorities.',
+  };
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
-  const [messages, setMessages] = useState([
-    { sender: 'ai', text: 'Hello! I am Urban Pulse AI. Ask me about active hazards, routes, or dispatch priorities.' },
-  ]);
+  const [messages, setMessages] = useState([INITIAL_CHAT_MESSAGE]);
 
   const showToast = (text, type = 'info') => {
     setToast({ text, type });
@@ -196,6 +198,13 @@ export default function App() {
     if (loginUser.trim() === target.demoUser && loginPass.trim() === target.demoPass) {
       localStorage.setItem('urban_pulse_user', loginUser.trim());
       localStorage.setItem('urban_pulse_role', selectedLoginRole);
+      setMessages([INITIAL_CHAT_MESSAGE]);
+      setChatInput('');
+      setIsChatOpen(false);
+      setWorkOrders([]);
+      setStatusFilter('ALL');
+      setCategoryFilter('ALL');
+      setMyReportsOnly(false);
       setUser(loginUser.trim());
       setRole(selectedLoginRole);
       setLoginError('');
@@ -207,8 +216,20 @@ export default function App() {
   const handleLogout = () => {
     localStorage.clear();
     setUser(null);
+    setWorkOrders([]);
     setComputedRoutes([]);
     setShowRoutePanel(false);
+    setMessages([INITIAL_CHAT_MESSAGE]);
+    setChatInput('');
+    setIsChatOpen(false);
+    setStatusFilter('ALL');
+    setCategoryFilter('ALL');
+    setMyReportsOnly(false);
+    setMyReportIds([]);
+    setConfirmedIds([]);
+    setReportStatus('');
+    setFocusTarget(null);
+    setSelectedSnapshot(null);
   };
 
   const fetchData = async () => {
