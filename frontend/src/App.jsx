@@ -4,6 +4,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
 const API_BASE = (import.meta.env.VITE_API_BASE || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+const resolveImgSrc = (url) => (!url ? '' : url.startsWith('data:') || url.startsWith('http') ? url : `${API_BASE}${url}`);
 
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -569,7 +570,7 @@ export default function App() {
               </button>
             </div>
             <img
-              src={`${API_BASE}${selectedSnapshot.snapshot_url}`}
+              src={resolveImgSrc(selectedSnapshot.snapshot_url)}
               alt={selectedSnapshot.issue_type}
               className="w-full max-h-96 object-contain rounded-lg bg-slate-950"
             />
@@ -921,7 +922,7 @@ export default function App() {
                       <div><b>Severity:</b> {ticket.severity}</div>
                       {ticket.snapshot_url && (
                         <img
-                          src={`${API_BASE}${ticket.snapshot_url}`}
+                          src={resolveImgSrc(ticket.snapshot_url)}
                           alt={ticket.issue_type}
                           onClick={() => setSelectedSnapshot(ticket)}
                           className="w-full h-28 object-cover rounded mt-1 border border-slate-300 cursor-pointer"
@@ -1038,7 +1039,7 @@ export default function App() {
                       </div>
                       {wo.snapshot_url && (
                         <img
-                          src={`${API_BASE}${wo.snapshot_url}`}
+                          src={resolveImgSrc(wo.snapshot_url)}
                           alt={wo.issue_type}
                           onClick={(e) => {
                             e.stopPropagation();

@@ -45,6 +45,21 @@ def load_env_file(env_path: str):
 load_env_file(os.path.join(BASE_DIR, ".env"))
 load_env_file(os.path.join(os.path.dirname(BASE_DIR), ".env"))
 
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+USE_PG = bool(DATABASE_URL)
+PH = "%s" if USE_PG else "?"
+
+if USE_PG:
+    import psycopg2
+    import psycopg2.extras
+
+
+def get_db_conn():
+    if USE_PG:
+        return psycopg2.connect(DATABASE_URL)
+    return sqlite3.connect(DB_NAME)
+
+
 # --- MULTI-KEY ROTATION POOL (LOADED FROM .env) ---
 _raw_keys = os.environ.get("GEMINI_API_KEYS") or os.environ.get("GEMINI_API_KEY") or ""
 API_KEY_POOL = [k.strip() for k in _raw_keys.split(",") if k.strip()]
@@ -54,41 +69,70 @@ FLEET_TELEMETRY = {}
 
 
 def init_db():
-    conn = sqlite3.connect(DB_NAME)
+    conn = get_db_conn()
     cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS raw_scans (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            bus_id TEXT,
-            issue_type TEXT,
-            confidence REAL,
-            latitude REAL,
-            longitude REAL,
-            snapshot_url TEXT,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS work_orders (
-            ticket_id TEXT PRIMARY KEY,
-            issue_type TEXT,
-            category TEXT DEFAULT 'MUNICIPAL',
-            latitude REAL,
-            longitude REAL,
-            scan_count INTEGER DEFAULT 1,
-            severity TEXT,
-            status TEXT DEFAULT 'OPEN',
-            last_scanned TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            snapshot_url TEXT
-        )
-    """)
-    # Safe migration if older DB lacked 'category' or 'reported_by' columns
-    cursor.execute("PRAGMA table_info(work_orders)")
-    cols = [row[1] for row in cursor.fetchall()]
-    if "category" not in cols:
-        cursor.execute("ALTER TABLE work_orders ADD COLUMN category TEXT DEFAULT 'MUNICIPAL'")
-    if "reported_by" not in cols:
-        cursor.execute("ALTER TABLE work_orders ADD COLUMN reported_by TEXT DEFAULT ''")
+    if USE_PG:
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS raw_scans (
+                id SERIAL PRIMARY KEY,
+                bus_id TEXT,
+                issue_type TEXT,
+                confidence DOUBLE PRECISION,
+                latitude DOUBLE PRECISION,
+                longitude DOUBLE PRECISION,
+                snapshot_url TEXT,
+                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS work_orders (
+                ticket_id TEXT PRIMARY KEY,
+                issue_type TEXT,
+                category TEXT DEFAULT 'MUNICIPAL',
+                latitude DOUBLE PRECISION,
+                longitude DOUBLE PRECISION,
+                scan_count INTEGER DEFAULT 1,
+                severity TEXT,
+                status TEXT DEFAULT 'OPEN',
+                last_scanned TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                snapshot_url TEXT,
+                reported_by TEXT DEFAULT ''
+            )
+        """)
+    else:
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS raw_scans (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bus_id TEXT,
+                issue_type TEXT,
+                confidence REAL,
+                latitude REAL,
+                longitude REAL,
+                snapshot_url TEXT,
+                timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS work_orders (
+                ticket_id TEXT PRIMARY KEY,
+                issue_type TEXT,
+                category TEXT DEFAULT 'MUNICIPAL',
+                latitude REAL,
+                longitude REAL,
+                scan_count INTEGER DEFAULT 1,
+                severity TEXT,
+                status TEXT DEFAULT 'OPEN',
+                last_scanned TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                snapshot_url TEXT,
+                reported_by TEXT DEFAULT ''
+            )
+        """)
+        cursor.execute("PRAGMA table_info(work_orders)")
+        cols = [row[1] for row in cursor.fetchall()]
+        if "category" not in cols:
+            cursor.execute("ALTER TABLE work_orders ADD COLUMN category TEXT DEFAULT 'MUNICIPAL'")
+        if "reported_by" not in cols:
+            cursor.execute("ALTER TABLE work_orders ADD COLUMN reported_by TEXT DEFAULT ''")
     conn.commit()
     conn.close()
 
@@ -220,32 +264,36 @@ def get_fleet_telemetry():
 # --- EDGE HAZARD SCAN INGESTION ---
 @app.post("/api/edge/scan")
 def receive_edge_scan(payload: ScanPayload):
-    conn = sqlite3.connect(DB_NAME)
+    conn = get_db_conn()
     cursor = conn.cursor()
 
     snapshot_url = ""
     if payload.snapshot_base64:
         raw_b64 = payload.snapshot_base64.split(",")[-1]
-        try:
-            img_bytes = base64.b64decode(raw_b64)
-            snapshot_filename = f"crop_{uuid.uuid4().hex[:8]}.jpg"
-            snapshot_path = os.path.join(OS_UPLOADS, snapshot_filename)
-            with open(snapshot_path, "wb") as f:
-                f.write(img_bytes)
-            snapshot_url = f"/snapshots/{snapshot_filename}"
-        except Exception:
-            snapshot_url = ""
+        if USE_PG:
+            # Persist image directly in PostgreSQL so Render restarts never lose snapshots
+            snapshot_url = f"data:image/jpeg;base64,{raw_b64}"
+        else:
+            try:
+                img_bytes = base64.b64decode(raw_b64)
+                snapshot_filename = f"crop_{uuid.uuid4().hex[:8]}.jpg"
+                snapshot_path = os.path.join(OS_UPLOADS, snapshot_filename)
+                with open(snapshot_path, "wb") as f:
+                    f.write(img_bytes)
+                snapshot_url = f"/snapshots/{snapshot_filename}"
+            except Exception:
+                snapshot_url = ""
 
     cursor.execute(
-        """
+        f"""
         INSERT INTO raw_scans (bus_id, issue_type, confidence, latitude, longitude, snapshot_url)
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES ({PH}, {PH}, {PH}, {PH}, {PH}, {PH})
         """,
         (payload.bus_id, payload.issue_type, payload.confidence, payload.latitude, payload.longitude, snapshot_url),
     )
 
     cursor.execute(
-        "SELECT ticket_id, latitude, longitude, scan_count, snapshot_url FROM work_orders WHERE status = 'OPEN' AND LOWER(issue_type) = LOWER(?)",
+        f"SELECT ticket_id, latitude, longitude, scan_count, snapshot_url FROM work_orders WHERE status = 'OPEN' AND LOWER(issue_type) = LOWER({PH})",
         (payload.issue_type,),
     )
     existing_tickets = cursor.fetchall()
@@ -265,10 +313,10 @@ def receive_edge_scan(payload: ScanPayload):
                 severity = "HIGH" if new_scan_count >= 3 else "MEDIUM"
             updated_snap = snapshot_url if snapshot_url else old_snap
             cursor.execute(
-                """
+                f"""
                 UPDATE work_orders
-                SET scan_count = ?, severity = ?, last_scanned = CURRENT_TIMESTAMP, snapshot_url = ?
-                WHERE ticket_id = ?
+                SET scan_count = {PH}, severity = {PH}, last_scanned = CURRENT_TIMESTAMP, snapshot_url = {PH}
+                WHERE ticket_id = {PH}
                 """,
                 (new_scan_count, severity, updated_snap, ticket_id),
             )
@@ -279,9 +327,9 @@ def receive_edge_scan(payload: ScanPayload):
         initial_severity = "CRITICAL" if traffic_flag else "LOW"
         new_ticket_id = f"{prefix}-{uuid.uuid4().hex[:6].upper()}"
         cursor.execute(
-            """
+            f"""
             INSERT INTO work_orders (ticket_id, issue_type, category, latitude, longitude, scan_count, severity, snapshot_url, reported_by)
-            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+            VALUES ({PH}, {PH}, {PH}, {PH}, {PH}, 1, {PH}, {PH}, {PH})
             """,
             (new_ticket_id, payload.issue_type, category, payload.latitude, payload.longitude, initial_severity, snapshot_url, payload.bus_id),
         )
@@ -296,11 +344,16 @@ def receive_edge_scan(payload: ScanPayload):
 # --- STRICT ROLE-FILTERED WORK ORDERS ---
 @app.get("/api/iccc/work-orders")
 def get_work_orders(role: Optional[str] = Query(default=None)):
-    conn = sqlite3.connect(DB_NAME)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM work_orders ORDER BY last_scanned DESC")
-    rows = [dict(row) for row in cursor.fetchall()]
+    conn = get_db_conn()
+    if USE_PG:
+        cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        cursor.execute("SELECT * FROM work_orders ORDER BY last_scanned DESC")
+        rows = [dict(row) for row in cursor.fetchall()]
+    else:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM work_orders ORDER BY last_scanned DESC")
+        rows = [dict(row) for row in cursor.fetchall()]
     conn.close()
 
     for r in rows:
@@ -324,9 +377,9 @@ def resolve_work_order(ticket_id: str, req: ResolveRequest):
 
     clean_role = req.role.lower().strip()
 
-    conn = sqlite3.connect(DB_NAME)
+    conn = get_db_conn()
     cursor = conn.cursor()
-    cursor.execute("SELECT issue_type, category FROM work_orders WHERE ticket_id = ?", (ticket_id,))
+    cursor.execute(f"SELECT issue_type, category FROM work_orders WHERE ticket_id = {PH}", (ticket_id,))
     row = cursor.fetchone()
 
     if not row:
@@ -350,7 +403,7 @@ def resolve_work_order(ticket_id: str, req: ResolveRequest):
             detail=f"Access Denied: Role '{req.role}' cannot resolve municipal infrastructure/garbage tickets. Assigned strictly to Municipal Officers.",
         )
 
-    cursor.execute("UPDATE work_orders SET status = 'RESOLVED' WHERE ticket_id = ?", (ticket_id,))
+    cursor.execute(f"UPDATE work_orders SET status = 'RESOLVED' WHERE ticket_id = {PH}", (ticket_id,))
     conn.commit()
     conn.close()
     return {"status": "success", "ticket_id": ticket_id, "message": f"Marked as resolved by {req.role}."}
@@ -358,9 +411,9 @@ def resolve_work_order(ticket_id: str, req: ResolveRequest):
 
 @app.post("/api/iccc/work-orders/{ticket_id}/confirm")
 def confirm_work_order(ticket_id: str):
-    conn = sqlite3.connect(DB_NAME)
+    conn = get_db_conn()
     cursor = conn.cursor()
-    cursor.execute("SELECT issue_type, category, scan_count, status FROM work_orders WHERE ticket_id = ?", (ticket_id,))
+    cursor.execute(f"SELECT issue_type, category, scan_count, status FROM work_orders WHERE ticket_id = {PH}", (ticket_id,))
     row = cursor.fetchone()
     if not row:
         conn.close()
@@ -375,10 +428,10 @@ def confirm_work_order(ticket_id: str):
     severity = "CRITICAL" if traffic_flag else ("HIGH" if new_count >= 3 else "MEDIUM")
 
     cursor.execute(
-        """
+        f"""
         UPDATE work_orders
-        SET scan_count = ?, severity = ?, last_scanned = CURRENT_TIMESTAMP
-        WHERE ticket_id = ?
+        SET scan_count = {PH}, severity = {PH}, last_scanned = CURRENT_TIMESTAMP
+        WHERE ticket_id = {PH}
         """,
         (new_count, severity, ticket_id),
     )
@@ -390,7 +443,7 @@ def confirm_work_order(ticket_id: str):
 # --- ANALYTICS ---
 @app.get("/api/iccc/analytics")
 def get_analytics():
-    conn = sqlite3.connect(DB_NAME)
+    conn = get_db_conn()
     cursor = conn.cursor()
 
     cursor.execute("SELECT COUNT(*) FROM raw_scans")
@@ -432,11 +485,16 @@ def get_analytics():
 # --- HAZARD-AWARE BEST ROUTE ENGINE ---
 @app.post("/api/iccc/route")
 def compute_best_route(req: RouteRequest):
-    conn = sqlite3.connect(DB_NAME)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute("SELECT ticket_id, issue_type, category, latitude, longitude, severity FROM work_orders WHERE status = 'OPEN'")
-    hazards = [dict(r) for r in cursor.fetchall()]
+    conn = get_db_conn()
+    if USE_PG:
+        cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        cursor.execute("SELECT ticket_id, issue_type, category, latitude, longitude, severity FROM work_orders WHERE status = 'OPEN'")
+        hazards = [dict(r) for r in cursor.fetchall()]
+    else:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT ticket_id, issue_type, category, latitude, longitude, severity FROM work_orders WHERE status = 'OPEN'")
+        hazards = [dict(r) for r in cursor.fetchall()]
     conn.close()
 
     candidate_routes = []
@@ -592,7 +650,7 @@ def intelligent_chat(req: ChatRequest):
 
 @app.delete("/api/iccc/reset")
 def reset_db():
-    conn = sqlite3.connect(DB_NAME)
+    conn = get_db_conn()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM raw_scans")
     cursor.execute("DELETE FROM work_orders")
